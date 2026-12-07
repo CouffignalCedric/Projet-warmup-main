@@ -4,7 +4,7 @@ import AgeSelector from './components/AgeSelector'
 import TimerBar from './components/TimerBar'
 import GridControls from './components/GridControls'
 import TaskCard from './components/TaskCard'
-import { playExerciseFinished, playSlowDown, stopAudio } from './services/audioService'
+import { playDoubleBeep, playExerciseFinished, playSlowDown, stopAudio } from './services/audioService'
 import { unlockAudio as unlockAudioIOS } from './services/audioService'
 const SOUND_BMX_GATE = '/watch_the_gate.mp3'
 
@@ -79,6 +79,7 @@ export default function App() {
   }
   const { exerciseDurations: storedExerciseDurations, perRepDurations: storedPerRepDurations } = loadStoredSettings()
   const [age, setAge] = useState<string>('8')
+  const previousAgeRef = useRef(age)
   const [activeTab, setActiveTab] = useState<string>('classique')
   const [doneTasks, setDoneTasks] = useState<Record<string, boolean>>({})
   const [exerciseDurations, setExerciseDurations] = useState<Record<string, number>>(storedExerciseDurations)
@@ -140,17 +141,18 @@ export default function App() {
   useEffect(() => {
     updateGrids()
     resetTimer()
-    const cfg = getWorkoutConfig(age)
-    const newPerRep = Object.fromEntries(GRIDS.map(g => [g.id, getDefaultRepDuration(g.type, cfg)]))
-    setPerRepDurations(newPerRep)
+    if (previousAgeRef.current !== age) {
+      const cfg = getWorkoutConfig(age)
+      const newPerRep = Object.fromEntries(GRIDS.map(g => [g.id, getDefaultRepDuration(g.type, cfg)]))
+      setPerRepDurations(newPerRep)
+      previousAgeRef.current = age
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [age])
 
   function unlockAudio() {
-4
-unlockAudioIOS()
-5
-}
+    void unlockAudioIOS()
+  }
 
   function startDoubleTimer(effort: number, rest: number) {
     clearIntervalIfAny()
@@ -170,7 +172,7 @@ unlockAudioIOS()
     triggerOverlay('go', 7000)
 
     const handleStartEffort = () => {
-      if (hasTriggeredEffort.current) return
+      if (currentAudioRef.current !== audio || hasTriggeredEffort.current) return
       hasTriggeredEffort.current = true
       stopCurrentAudio()
       currentPhase.current = 'effort'
@@ -179,17 +181,24 @@ unlockAudioIOS()
     }
 
     audio.onended = handleStartEffort
-    audio.onerror = handleStartEffort
+    audio.onerror = () => {
+      console.error('Erreur de lecture du signal de départ', audio.error)
+      handleStartEffort()
+    }
 
-    audio.play().catch(handleStartEffort)
+    audio.play().catch(error => {
+      if (currentAudioRef.current !== audio) return
+      console.error('Erreur de lecture du signal de départ', error)
+      handleStartEffort()
+    })
   }
 
   function playAndSound() {
-    playExerciseFinished()
+    void playDoubleBeep().catch(error => console.error('Erreur de lecture du double bip', error))
   }
 
   function playRalentiSound() {
-    playSlowDown()
+    void playSlowDown().catch(error => console.error('Erreur de lecture du signal de ralenti', error))
   }
 
   function updateGrids() {
@@ -326,7 +335,10 @@ unlockAudioIOS()
         }
       }
       if (timerSeconds <= 0) {
-        if (currentPhase.current === 'effort') {
+        if (currentPhase.current === 'single') {
+          terminateTimer()
+          return
+        } else if (currentPhase.current === 'effort') {
           currentPhase.current = 'rest'
           const rest = savedRest.current
           setTimerSeconds(rest)
@@ -365,9 +377,12 @@ unlockAudioIOS()
 
   function stopCurrentAudio() {
     if (currentAudioRef.current) {
-      currentAudioRef.current.pause()
-      currentAudioRef.current.currentTime = 0
+      const audio = currentAudioRef.current
       currentAudioRef.current = null
+      audio.onended = null
+      audio.onerror = null
+      audio.pause()
+      audio.currentTime = 0
     }
     clearAudioStartTimeout()
     setIsAudioPending(false)
@@ -399,7 +414,7 @@ unlockAudioIOS()
     currentPhase.current = 'idle'
     isRandomBeepMode.current = false
     setTimerSeconds(0)
-    playExerciseFinished()
+    void playExerciseFinished().catch(error => console.error('Erreur de lecture du signal de fin', error))
   }
 
   function resetTimer() {
